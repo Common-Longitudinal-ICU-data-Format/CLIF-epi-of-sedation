@@ -1,26 +1,30 @@
-"""Cross-site 3×3 QA summary: mean diff + two proportion panels per drug.
+"""Cross-site 3×3 presentation figure: nocturnal sedation patterns by drug.
 
-Public-facing aggregated QA figure. Reads each site's pre-aggregated
+Presentation-ready aggregated figure. Reads each site's pre-aggregated
 `output_to_share/{site}/descriptive/night_day_dose_stats_by_icu_day.csv`
 (federation-clean — see `.dev/CLAUDE.md` "Federation contract"). The
 master cohort is the union of all per-site rows; per-site and pooled
 estimates share one figure.
 
 Layout: 3 rows × 3 cols (one drug per column: propofol, fent-eq,
-midaz-eq).
+midaz-eq). Each row carries a row-spanning subtitle describing the
+metric in plain English; supplemental detail (24-hour window, shift
+boundaries, dose channels) lives in the caption.
 
-  - **Row 1**: per-site mean(night − day) ± Student-t 95% CI errorbars,
-    plus bold black "Master cohort (all sites)" point+errorbar per ICU
-    day. Reference line at y = 0.
+  - **Row 1** — Change in average dosing rate from day to night shift:
+    per-site mean(night − day) ± Student-t 95% CI errorbars, plus bold
+    black "Master cohort (all sites)" point+errorbar per ICU day.
+    Reference line at y = 0.
 
-  - **Row 2**: per-site proportion `n_diff_gt_0_all / n_full_24h` with
-    Wilson 95% CI errorbars, plus pooled (master) proportion with
-    Wilson CI. Denominator = every patient-day surviving on IMV that
-    day with full-24h coverage, regardless of whether the drug was
-    given. Reference line at y = 0.5.
+  - **Row 2** — % patients with increase in nocturnal sedation (all on
+    IMV): per-site Wilson 95% CI on `n_diff_gt_0_all / n_full_24h` plus
+    pooled proportion. Denominator = every patient-day surviving on IMV
+    that day with full-24h coverage, regardless of whether the drug was
+    given.
 
-  - **Row 3**: same as Row 2 but denominator = patient-days where the
-    drug was actively administered (`_X_any = 1`).
+  - **Row 3** — % patients with increase in nocturnal sedations
+    (receiving that day): same as Row 2 but denominator = patient-days
+    where the drug was actively administered (`_X_any = 1`).
 
 Pooling is fixed-effects "master cohort" — algebraically equivalent to
 treating every patient-day from every site as one big cohort with unit
@@ -38,10 +42,10 @@ via `site_label()`. Pooled series renders solid black with a larger
 marker so it reads as the headline.
 
 Outputs:
-  - `output_to_agg/figures/dose_pattern_summary_panels_cross_site.png`
-  - `output_to_agg/dose_pattern_summary_panels_cross_site.csv` — long
-    format `metric, drug, nth_day, n, k, point, ci_lo, ci_hi` (pooled
-    master-cohort rows only). Manuscript text cites from this CSV.
+  - `output_to_agg/descriptive/dose_pattern_summary_panels_cross_site.png`
+  - `output_to_agg/descriptive/dose_pattern_summary_panels_cross_site.csv`
+    — long format `metric, drug, nth_day, n, k, point, ci_lo, ci_hi`
+    (pooled master-cohort rows only). Manuscript text cites from this CSV.
 
 Usage:
     uv run python code/agg/dose_pattern_summary_panels_cross_site.py
@@ -68,6 +72,7 @@ from _shared import (  # noqa: E402
     DRUG_UNITS,
     DRUGS,
     SITE_PALETTE,
+    add_salient_headline,
     apply_style,
     list_sites,
     load_site_descriptive_csv,
@@ -85,7 +90,7 @@ DAY_BINS = list(range(MIN_DAY, MAX_DAY + 1))
 
 POOLED_COLOR = "#000000"          # solid black; not in SITE_PALETTE
 POOLED_LABEL = "Master cohort (all sites)"
-JITTER = 0.06                     # per-site x-offset around the integer tick
+JITTER = 0.28                     # per-site x-offset around the integer tick
 
 
 # ── Pooled-cohort helpers ──────────────────────────────────────────────
@@ -165,8 +170,9 @@ def _draw_top_row(
             ys_a, los_a, his_a = np.array(ys), np.array(los), np.array(his)
             yerr = np.vstack([ys_a - los_a, his_a - ys_a])
             ax.errorbar(
-                xs, ys_a, yerr=yerr, fmt="o", color=color,
-                markersize=5, linewidth=1.2, capsize=2.5,
+                xs, ys_a, yerr=yerr, fmt="o-", color=color,
+                markersize=5, linewidth=1.0, elinewidth=1.2, capsize=2.5,
+                alpha=0.9,
                 label=site_label(s) if ci == 0 else None,
             )
 
@@ -199,8 +205,9 @@ def _draw_top_row(
             pys_a, plos_a, phis_a = np.array(pys), np.array(plos), np.array(phis)
             yerr = np.vstack([pys_a - plos_a, phis_a - pys_a])
             ax.errorbar(
-                pxs, pys_a, yerr=yerr, fmt="o", color=POOLED_COLOR,
-                markersize=7, linewidth=1.8, capsize=3.5, zorder=5,
+                pxs, pys_a, yerr=yerr, fmt="o-", color=POOLED_COLOR,
+                markersize=7, linewidth=1.4, elinewidth=1.8,
+                capsize=3.5, zorder=5,
                 label=POOLED_LABEL if ci == 0 else None,
             )
 
@@ -248,8 +255,9 @@ def _draw_proportion_row(
             ys_a, los_a, his_a = np.array(ys), np.array(los), np.array(his)
             yerr = np.vstack([ys_a - los_a, his_a - ys_a])
             ax.errorbar(
-                xs, ys_a, yerr=yerr, fmt="o", color=color,
-                markersize=5, linewidth=1.2, capsize=2.5,
+                xs, ys_a, yerr=yerr, fmt="o-", color=color,
+                markersize=5, linewidth=1.0, elinewidth=1.2, capsize=2.5,
+                alpha=0.9,
             )
 
         # Pooled master-cohort proportion.
@@ -283,14 +291,14 @@ def _draw_proportion_row(
             pys_a, plos_a, phis_a = np.array(pys), np.array(plos), np.array(phis)
             yerr = np.vstack([pys_a - plos_a, phis_a - pys_a])
             ax.errorbar(
-                pxs, pys_a, yerr=yerr, fmt="o", color=POOLED_COLOR,
-                markersize=7, linewidth=1.8, capsize=3.5, zorder=5,
+                pxs, pys_a, yerr=yerr, fmt="o-", color=POOLED_COLOR,
+                markersize=7, linewidth=1.4, elinewidth=1.8,
+                capsize=3.5, zorder=5,
             )
 
-        ax.axhline(0.5, color="dimgray", linestyle="--", linewidth=0.8, alpha=0.6)
         ax.set_xticks(DAY_BINS)
         ax.set_xticklabels([str(d) for d in DAY_BINS])
-        ax.set_ylim(0.0, 1.0)
+        ax.set_ylim(0.0, 0.6)
         ax.set_ylabel(ylabel)
 
     return pooled_rows
@@ -343,33 +351,81 @@ def main() -> None:
 
     # Bottom-row x labels only.
     for ax in axes[2]:
-        ax.set_xlabel("ICU day (full-24h coverage only)")
+        ax.set_xlabel("ICU day")
 
-    # Single figure-level legend at the bottom (per-site + pooled).
-    handles, labels = axes[0, 0].get_legend_handles_labels()
-    fig.suptitle(
-        "Cross-site QA: night-minus-day sedation patterns by ICU day "
-        "(full-24h coverage, days 1–7)\n"
-        "Row 1: mean diff ± Student-t 95% CI  •  "
-        "Row 2: % IMV cohort with night > day ± Wilson 95% CI  •  "
-        "Row 3: % on-drug cohort with night > day ± Wilson 95% CI",
-        fontsize=11, y=0.995,
+    # Force x-tick labels (day numbers 1–7) to appear on every panel.
+    # `sharex="col"` links limits but hides labels on upper rows by
+    # default; this override matches the per-panel labelling used in
+    # sed_dose_by_hr_of_day_cross_site.py so readers can scan each
+    # row independently without referencing the bottom row.
+    for ax in axes.flat:
+        ax.tick_params(axis="x", labelbottom=True)
+
+    fig.tight_layout(rect=(0, 0.06, 1, 0.94))
+    fig.subplots_adjust(bottom=0.10, hspace=0.2)
+
+    add_salient_headline(
+        fig,
+        title="Increase in nocturnal sedation by ICU sites",
+        subtitle="Pooled and per-site evidence across the first 7 ICU days",
+        y_title=1.04,
     )
-    fig.tight_layout()
-    fig.subplots_adjust(bottom=0.10)
+
+    # Row-spanning subtitles. Each row's plain-English description sits
+    # centered above the row so readers don't need to parse the y-axis.
+    # Row 0 needs extra clearance to sit above the drug-name column
+    # headers (set via ax.set_title on the top row); rows 1/2 have no
+    # per-axis titles so the subtitle hugs the axes top.
+    row_subtitles = [
+        "Change in average dosing rate from day to night shift",
+        "% patients with increase in nocturnal sedation (all on IMV)",
+        "% patients with increase in nocturnal sedations (receiving that day)",
+    ]
+    for i, txt in enumerate(row_subtitles):
+        y_top = axes[i, 0].get_position().y1
+        offset = 0.038 if i == 0 else 0.014
+        fig.text(0.5, y_top + offset, txt,
+                 ha="center", va="bottom",
+                 fontsize=12, fontweight="bold", color="#1f1f1f")
+
+    # Single figure-level legend below all panels.
+    handles, labels = axes[0, 0].get_legend_handles_labels()
     fig.legend(
         handles, labels,
         loc="lower center", ncol=min(len(handles), 6),
         frameon=False, fontsize=9,
-        bbox_to_anchor=(0.5, 0.005),
+        bbox_to_anchor=(0.5, 0.01),
     )
 
-    save_agg_fig(fig, "dose_pattern_summary_panels_cross_site")
+    # Journal-style caption — supplemental detail lives here, not in the
+    # title or axis labels.
+    caption = (
+        "Each ICU day is a 24-hour calendar window beginning at 7 a.m.; "
+        "only patient-days with complete 24-hour observation while on IMV "
+        "contribute. “Change in dosing rate” is the mean of "
+        "(night-shift mean − day-shift mean) within a patient-day, "
+        "averaged across patient-days; shifts are 7 a.m.–7 p.m. (day) "
+        "and 7 p.m.–7 a.m. (night). Doses include both continuous "
+        "infusions and intermittent boluses, converted to drug-specific "
+        "units (propofol mcg/kg/min, fentanyl-equivalent mcg/hr, "
+        "midazolam-equivalent mg/hr). Error bars: Student-t 95% CI (top "
+        "row); Wilson 95% CI (proportion rows). Pooled black markers "
+        "represent the master cohort across all sites."
+    )
+    fig.text(0.5, -0.015, caption, ha="center", va="top",
+             fontsize=8.5, color="0.30", wrap=True)
+
+    save_agg_fig(
+        fig, "dose_pattern_summary_panels_cross_site", category="descriptive",
+    )
     plt.close(fig)
 
     # Persist pooled estimates for direct citation in manuscript text.
     pooled_df = pd.DataFrame(pooled_top + pooled_mid + pooled_bot)
-    save_agg_csv(pooled_df, "dose_pattern_summary_panels_cross_site")
+    save_agg_csv(
+        pooled_df, "dose_pattern_summary_panels_cross_site",
+        category="descriptive",
+    )
 
 
 if __name__ == "__main__":

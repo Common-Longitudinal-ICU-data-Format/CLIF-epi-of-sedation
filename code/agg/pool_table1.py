@@ -268,7 +268,7 @@ def main() -> None:
 
     # ── Assemble + write ──────────────────────────────────────────────
     out = pd.DataFrame(out_rows)
-    save_agg_csv(out, "table1_by_site")
+    save_agg_csv(out, "table1_by_site", category="descriptive")
     logger.info(
         f"Sites pooled: {site_labels}  totals: {site_n}  pooled n: {pooled_n}"
     )

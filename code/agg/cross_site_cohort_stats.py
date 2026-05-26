@@ -60,7 +60,7 @@ def main() -> None:
         total_row[c] = int(combined[c].sum())
     combined = pd.concat([combined, pd.DataFrame([total_row])], ignore_index=True)
 
-    save_agg_csv(combined, "cohort_stats_cross_site")
+    save_agg_csv(combined, "cohort_stats_cross_site", category="descriptive")
     logger.info(combined.to_string(index=False))
 
 

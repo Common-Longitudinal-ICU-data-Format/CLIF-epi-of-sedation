@@ -251,7 +251,7 @@ def main() -> None:
         )
 
     pooled = build_pooled_table(df_all)
-    save_agg_csv(pooled, "meta_pooled")
+    save_agg_csv(pooled, "meta_pooled", category="models")
     # NO figure rendering here. The pooled estimates are drawn as the
     # bottom "Pooled" row in each panel of forest_night_day_cross_site.py,
     # forest_daytime_cross_site.py, and forest_sbt_sensitivity_cross_site.py.

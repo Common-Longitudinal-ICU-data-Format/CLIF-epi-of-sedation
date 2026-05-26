@@ -129,7 +129,7 @@ def main() -> None:
         fontsize=13, y=1.02,
     )
     fig.tight_layout()
-    save_agg_fig(fig, "night_day_diff_mean_trajectory_cross_site")
+    save_agg_fig(fig, "night_day_diff_mean_trajectory_cross_site", category="descriptive")
 
 
 if __name__ == "__main__":

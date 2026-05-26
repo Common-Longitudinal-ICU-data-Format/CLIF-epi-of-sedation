@@ -310,11 +310,12 @@ def main() -> None:
                 "or_per_unit", "or_per_unit_lo", "or_per_unit_hi",
                 "or_p10_p90", "or_p10_p90_lo", "or_p10_p90_hi"]],
         "forest_daytime_cross_site",
+        category="models",
     )
 
     for presentation, suffix in [("per_unit", ""), ("p10_p90", "_audit")]:
         fig = _render(df_fig, pooled, presentation)
-        save_agg_fig(fig, f"forest_daytime_cross_site{suffix}")
+        save_agg_fig(fig, f"forest_daytime_cross_site{suffix}", category="models")
         plt.close(fig)
 
 

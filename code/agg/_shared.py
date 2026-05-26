@@ -6,7 +6,8 @@ and write pooled/stacked outputs to output_to_agg/. This module centralizes:
   - site discovery (list_sites): scans output_to_share/*/ for real site dirs
   - site labeling (site_label): honors ANONYMIZE_SITES env var for blinded output
   - analytical dataset loader keyed on site name
-  - figure/table save helpers targeting output_to_agg/ (figures/ subdir)
+  - figure/table save helpers targeting output_to_agg/{descriptive,models}/
+    (CSV + PNG for each analysis land side-by-side; routed via `category=` kwarg)
   - re-exports of drug constants from code/descriptive/_shared so palettes
     and thresholds stay in lockstep with per-site descriptive figures
 
@@ -48,6 +49,33 @@ import sys
 from pathlib import Path
 
 import pandas as pd
+
+
+# ── Project-root .env auto-loader ─────────────────────────────────────────
+# Loads `<repo-root>/.env` into the process environment so direct script
+# invocations (e.g. `uv run python code/agg/<script>.py`) pick up the
+# same `AGG_INPUT_DIR` that `make agg` sets explicitly. Uses
+# `setdefault` so an explicit env var on the command line still wins —
+# `.env` is the default, not an override. Format is intentionally tiny:
+#   KEY=VAL          (single line, optional quotes around VAL)
+#   # comment        (lines starting with # are ignored)
+# `.env` is gitignored, so each coordinator keeps their own paths.
+def _load_dotenv() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    dotenv = repo_root / ".env"
+    if not dotenv.exists():
+        return
+    for raw in dotenv.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        key = key.strip()
+        val = val.strip().strip('"').strip("'")
+        os.environ.setdefault(key, val)
+
+
+_load_dotenv()
 
 # Reuse per-site descriptive constants so the cross-site figures match
 # their single-site counterparts (DRUG_COLORS, DIFF_BIN_COLORS, THRESHOLDS,
@@ -134,7 +162,12 @@ SITE_PALETTE = [
 # `make agg-local` keeps the repo-local output_to_share/ default for testing.
 SHARE_ROOT = Path(os.environ.get("AGG_INPUT_DIR", "output_to_share"))
 AGG_ROOT = Path("output_to_agg")
-AGG_FIGURES_DIR = AGG_ROOT / "figures"
+AGG_DESCRIPTIVE_DIR = AGG_ROOT / "descriptive"
+AGG_MODELS_DIR = AGG_ROOT / "models"
+_CATEGORY_DIRS = {
+    "descriptive": AGG_DESCRIPTIVE_DIR,
+    "models": AGG_MODELS_DIR,
+}
 
 
 # ── Site discovery ────────────────────────────────────────────────────────
@@ -156,6 +189,22 @@ def _is_empty_site_dir(path: Path) -> bool:
     return not any(not c.name.startswith(".") for c in path.iterdir())
 
 
+def _excluded_sites() -> frozenset[str]:
+    """Sites to omit from every cross-site output.
+
+    Driven by the `EXCLUDE_SITES` env var (comma-separated, case-insensitive).
+    Example: `EXCLUDE_SITES=ohsu,umn` drops both from `list_sites()`, which in
+    turn cascades through `site_label()`, `SITE_PALETTE` indexing, and every
+    pooler that iterates `list_sites()`. Set on the command line of `make agg`
+    (or the equivalent uv-run invocation) so a single switch removes a site
+    from every figure/table without per-script edits.
+    """
+    raw = os.environ.get("EXCLUDE_SITES", "").strip()
+    if not raw:
+        return frozenset()
+    return frozenset(s.strip().lower() for s in raw.split(",") if s.strip())
+
+
 def list_sites() -> list[str]:
     """Return sorted list of real site directories under SHARE_ROOT.
 
@@ -167,12 +216,14 @@ def list_sites() -> list[str]:
       - empty placeholder dirs (no non-hidden contents — site folder created
         on Box but results not yet uploaded). Logged at INFO so a missing
         site is visible in the run output.
+      - any site name listed in the `EXCLUDE_SITES` env var (comma-separated).
 
     New sites plug in by dropping `<SHARE_ROOT>/<newsite>/` (with content)
     and rerunning `make agg` — no code edit required.
     """
     if not SHARE_ROOT.exists():
         return []
+    excluded = _excluded_sites()
     out = []
     for child in SHARE_ROOT.iterdir():
         if not child.is_dir():
@@ -181,6 +232,9 @@ def list_sites() -> list[str]:
         if name.startswith("_"):
             continue
         if name in _NON_SITE_DIRS:
+            continue
+        if name.lower() in excluded:
+            logger.info(f"Excluding site {name}/ (EXCLUDE_SITES env var)")
             continue
         if _is_empty_site_dir(child):
             logger.info(f"Skipping empty site placeholder: {name}/")
@@ -196,31 +250,73 @@ def _anonymize_enabled() -> bool:
     return val in ("1", "true", "yes", "on")
 
 
+def presentation_only_mode() -> bool:
+    """True when PRESENTATION_ONLY env var is set to a truthy value.
+
+    Tells multi-output scripts (e.g., `sed_dose_by_hr_of_day_cross_site`,
+    `dose_pattern_6group_count_by_icu_day_cross_site`) to skip every
+    artifact that isn't part of the curated presentation set. Default
+    behavior (env var unset) emits all artifacts as before. Set by the
+    `make agg-final` Makefile target along with `AGG_OUT_SUBDIR=final`,
+    `EXCLUDE_SITES=ohsu`, and `ANONYMIZE_SITES=1`.
+    """
+    val = os.environ.get("PRESENTATION_ONLY", "0").strip().lower()
+    return val in ("1", "true", "yes", "on")
+
+
+# MIMIC is preserved by name under anonymization because it's the only public
+# benchmark dataset in the consortium — readers can independently verify our
+# pipeline against MIMIC-IV, which they cannot do for the private institutional
+# cohorts. The "MIMIC-IV" rendering matches the published dataset version.
+_MIMIC_SITE = "mimic"
+_MIMIC_PUBLIC_LABEL = "MIMIC-IV"
+
+
 def site_label(site: str) -> str:
     """Map a real site name to its display label.
 
     Behavior:
       - Default (ANONYMIZE_SITES unset or '0'): returns `site` unchanged
         (e.g., 'mimic', 'ucmc').
-      - ANONYMIZE_SITES=1: returns 'Site A' / 'Site B' / ... based on
-        alphabetical ordering across discovered sites. Mapping is
-        deterministic within a run — all 4 artifacts use the same labels.
+      - ANONYMIZE_SITES=1:
+          * 'mimic' → 'MIMIC-IV' (public dataset, kept unblinded)
+          * every other site → 'Site A' / 'Site B' / ... in alphabetical
+            order of the non-MIMIC included sites (MIMIC does not consume
+            a letter, so the lettering is contiguous).
 
-    The alphabetical mapping is recomputed on each call (cheap) so that
-    dropping a new site dir mid-run wouldn't desync labels within one script.
-    In practice `make agg` calls each script fresh, so mappings stay stable.
+    The mapping is recomputed on each call (cheap) so that dropping a new
+    site dir mid-run wouldn't desync labels within one script. In practice
+    `make agg` calls each script fresh, so mappings stay stable.
     """
     if not _anonymize_enabled():
         return site
+    if site == _MIMIC_SITE:
+        return _MIMIC_PUBLIC_LABEL
     sites = list_sites()
     if site not in sites:
         # Unknown site name — fall back to showing the raw name rather than
         # silently mislabeling. Shouldn't happen in normal flow.
         return site
-    idx = sites.index(site)
-    # 26 sites is plenty; if a consortium ever exceeds that we'll switch to
-    # "Site AA" scheme — not a concern for this project.
+    non_mimic = [s for s in sites if s != _MIMIC_SITE]
+    idx = non_mimic.index(site)
+    # 26 non-MIMIC sites is plenty; if a consortium ever exceeds that we'll
+    # switch to "Site AA" scheme — not a concern for this project.
     return f"Site {chr(ord('A') + idx)}"
+
+
+def site_color(site: str) -> str:
+    """Return the SITE_PALETTE hex color assigned to `site`.
+
+    Indexed by the site's position in `list_sites()` (alphabetical, after
+    EXCLUDE_SITES filtering) so the same real site gets the same color
+    across every cross-site figure within a run. Unknown sites fall back
+    to a neutral gray so a desync is visually obvious rather than silent.
+    """
+    sites = list_sites()
+    if site not in sites:
+        return "#7f7f7f"
+    idx = sites.index(site)
+    return SITE_PALETTE[idx % len(SITE_PALETTE)]
 
 
 # ── Loaders ───────────────────────────────────────────────────────────────
@@ -367,24 +463,66 @@ def load_site_model_input(site: str) -> pd.DataFrame:
 
 
 # ── Save helpers ──────────────────────────────────────────────────────────
+def _output_subdir_override() -> str | None:
+    """Read `AGG_OUT_SUBDIR` env var.
+
+    When set (e.g., `AGG_OUT_SUBDIR=final`), every `save_agg_csv` /
+    `save_agg_fig` call routes to `output_to_agg/{subdir}/` instead of the
+    usual `descriptive/` or `models/` split. Used to materialize a
+    presentation-ready bundle in one folder without per-script edits.
+    """
+    val = os.environ.get("AGG_OUT_SUBDIR", "").strip()
+    return val or None
+
+
 def ensure_agg_dirs() -> None:
     AGG_ROOT.mkdir(parents=True, exist_ok=True)
-    AGG_FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+    override = _output_subdir_override()
+    if override is not None:
+        (AGG_ROOT / override).mkdir(parents=True, exist_ok=True)
+        return
+    for d in _CATEGORY_DIRS.values():
+        d.mkdir(parents=True, exist_ok=True)
 
 
-def save_agg_csv(df: pd.DataFrame, name: str, index: bool = False) -> str:
-    """Save `df` as output_to_agg/{name}.csv. Returns the path."""
+def _resolve_category_dir(category: str) -> Path:
+    override = _output_subdir_override()
+    if override is not None:
+        return AGG_ROOT / override
+    try:
+        return _CATEGORY_DIRS[category]
+    except KeyError:
+        valid = ", ".join(sorted(_CATEGORY_DIRS))
+        raise ValueError(
+            f"Unknown category={category!r}; must be one of: {valid}"
+        ) from None
+
+
+def save_agg_csv(
+    df: pd.DataFrame, name: str, *, category: str, index: bool = False,
+) -> str:
+    """Save `df` as output_to_agg/{category}/{name}.csv. Returns the path.
+
+    `category` is keyword-only and required: "descriptive" or "models".
+    When `AGG_OUT_SUBDIR` is set, the category is ignored and the file is
+    written to `output_to_agg/{AGG_OUT_SUBDIR}/{name}.csv` instead.
+    """
     ensure_agg_dirs()
-    path = AGG_ROOT / f"{name}.csv"
+    path = _resolve_category_dir(category) / f"{name}.csv"
     df.to_csv(path, index=index)
     logger.info(f"Saved {path}")
     return str(path)
 
 
-def save_agg_fig(fig, name: str) -> str:
-    """Save `fig` as output_to_agg/figures/{name}.png. Returns the path."""
+def save_agg_fig(fig, name: str, *, category: str) -> str:
+    """Save `fig` as output_to_agg/{category}/{name}.png. Returns the path.
+
+    `category` is keyword-only and required: "descriptive" or "models".
+    When `AGG_OUT_SUBDIR` is set, the category is ignored and the file is
+    written to `output_to_agg/{AGG_OUT_SUBDIR}/{name}.png` instead.
+    """
     ensure_agg_dirs()
-    path = AGG_FIGURES_DIR / f"{name}.png"
+    path = _resolve_category_dir(category) / f"{name}.png"
     fig.savefig(path, bbox_inches="tight")
     logger.info(f"Saved {path}")
     return str(path)
@@ -457,10 +595,13 @@ __all__ = [
     # paths + discovery + anonymization
     "SHARE_ROOT",
     "AGG_ROOT",
-    "AGG_FIGURES_DIR",
+    "AGG_DESCRIPTIVE_DIR",
+    "AGG_MODELS_DIR",
     "SITE_PALETTE",
     "list_sites",
     "site_label",
+    "site_color",
+    "presentation_only_mode",
     # loaders
     "load_site_analytical",
     "load_site_descriptive_csv",

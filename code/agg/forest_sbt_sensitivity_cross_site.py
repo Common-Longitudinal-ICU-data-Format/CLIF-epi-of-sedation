@@ -286,9 +286,10 @@ def main() -> None:
                 "or_per_unit", "or_per_unit_lo", "or_per_unit_hi",
                 "or_p10_p90", "or_p10_p90_lo", "or_p10_p90_hi"]],
         "forest_sbt_sensitivity_cross_site",
+        category="models",
     )
     fig = _render(df_fig, pooled)
-    save_agg_fig(fig, "forest_sbt_sensitivity_cross_site")
+    save_agg_fig(fig, "forest_sbt_sensitivity_cross_site", category="models")
     plt.close(fig)
 
 

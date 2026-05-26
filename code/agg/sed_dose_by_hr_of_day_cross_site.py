@@ -54,6 +54,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.ticker import MultipleLocator
 
 from clifpy.utils.logging_config import get_logger
 logger = get_logger("epi_sedation.agg.sed_dose_by_hr_of_day")
@@ -68,6 +69,7 @@ from _shared import (  # noqa: E402
     apply_style,
     list_sites,
     load_site_descriptive_csv,
+    presentation_only_mode,
     save_agg_csv,
     save_agg_fig,
     site_label,
@@ -112,19 +114,20 @@ _TIME_TICKS = sorted(_TIME_TICKS_7AM + _TIME_TICKS_12PM
                      + _TIME_TICKS_7PM + _TIME_TICKS_12AM)
 
 # Tick labels combine time-of-day with day-of-stay on a single multi-
-# line label so the "Day N" row sits one font-line below the "7am"
+# line label so the "Day N" row sits one font-line below the time
 # label (much tighter than a separate secondary axis). Day labels live
-# only on the 7am ticks of days 1–7; all other ticks (12pm/7pm/12am
-# and the hour-168 endpoint) get just the time-of-day string.
+# only on the 7:00 ticks of days 1–7; all other ticks (12:00/19:00/0:00
+# and the hour-168 endpoint) get just the time-of-day string. 24-hour
+# format throughout so 7am/7pm shift boundaries read as 7:00/19:00.
 _TIME_LABEL_BY_TICK: dict[int, str] = {}
 for _i, _h in enumerate(_TIME_TICKS_7AM):
-    _TIME_LABEL_BY_TICK[_h] = f"7am\nDay {_i + 1}" if _i < 7 else "7am"
+    _TIME_LABEL_BY_TICK[_h] = f"7:00\nDay {_i + 1}" if _i < 7 else "7:00"
 for _h in _TIME_TICKS_12PM:
-    _TIME_LABEL_BY_TICK[_h] = "12pm"
+    _TIME_LABEL_BY_TICK[_h] = "12:00"
 for _h in _TIME_TICKS_7PM:
-    _TIME_LABEL_BY_TICK[_h] = "7pm"
+    _TIME_LABEL_BY_TICK[_h] = "19:00"
 for _h in _TIME_TICKS_12AM:
-    _TIME_LABEL_BY_TICK[_h] = "12am"
+    _TIME_LABEL_BY_TICK[_h] = "0:00"
 _TIME_LABELS = [_TIME_LABEL_BY_TICK[h] for h in _TIME_TICKS]
 
 # Vertical reference lines:
@@ -153,6 +156,33 @@ _DRUG_TITLE_COLORS = {
     "prop":    "#1f4e79",  # deep blue
     "fenteq":  "#a61d24",  # firebrick red
     "midazeq": "#1f6e1f",  # forest green
+}
+
+
+# ── Font sizes for the 3-drug avg-only combined figure ───────────────────
+# Edit these to tune the new combined figure produced by
+# `_figure_avg_drugs()` (the 3-drug combined + 1-drug fent-only figures).
+# you can dial labels up/down without hunting through the plotting code.
+# Existing 4-row per-drug figures (`_figure_for_drug`) are untouched and
+# use their own inline sizes (defaults in `_apply_x_axis` and `set_ylabel`
+# calls).
+FONT_AVG_YLABEL   = 20  # "Propofol avg rate (µg/kg/min)" etc. — per-panel y-axis label
+FONT_AVG_YTICK    = 30  # numeric tick labels on the y-axis
+FONT_AVG_XLABEL   = 30  # bottom-panel x-axis label ("Hour of stay …")
+FONT_AVG_XTICK    = 20  # 7am / 12pm / 7pm / 12am / Day N tick labels
+FONT_AVG_LEGEND      = 16  # site legend at top
+FONT_AVG_TITLE       = 24  # bold figure title
+FONT_AVG_SUBTITLE    = 13  # subtitle line under the title
+LINE_AVG_WIDTH       = 2.2  # per-site line thickness on the avg-rate panels
+
+# Per-drug y-tick intervals (forces evenly-spaced ticks instead of
+# matplotlib's auto "nice number" heuristic). Units match each drug's
+# y-axis: mcg/kg/min for propofol, mcg/hr for fentanyl-eq, mg/hr for
+# midazolam-eq. Adjust if a site's data ever shifts magnitude.
+YTICK_INTERVAL = {
+    "prop":    5.0,   # propofol      → ticks at 0, 5, 10, 15, 20, ...
+    "fenteq":  10.0,  # fentanyl-eq   → ticks at 0, 10, 20, 30, ...
+    "midazeq": 0.2,   # midazolam-eq  → ticks at 0, 0.2, 0.4, 0.6, ...
 }
 
 
@@ -196,17 +226,33 @@ def _stack_per_site(sites: list[str]) -> pd.DataFrame:
     return pd.concat(parts, ignore_index=True)
 
 
-def _apply_x_axis(ax) -> None:
+def _apply_x_axis(
+    ax, *, xtick_fontsize: int = 9, sparse_ticks: bool = False,
+) -> None:
     """Apply the shared 0..168 hour-of-stay tick layout to one axis.
 
-    Renders 4 evenly-spaced time-of-day labels per 24h window, the
+    Renders evenly-spaced time-of-day labels per 24h window, the
     night-shift shading bands, day-boundary dashed lines, and lighter
     intra-day (12pm/12am) reference lines. All gridlines/shading sit
     behind the data via zorder=0/-1.
+
+    `xtick_fontsize` controls only the time-of-day tick labels; the
+    legacy 4-row per-drug PNGs use the default 9pt while the new
+    avg-only combined figure passes `FONT_AVG_XTICK` for legibility.
+
+    `sparse_ticks=True` drops the 12pm and 12am intra-day ticks, leaving
+    only the 7am+7pm shift boundaries. Use when xtick_fontsize is large
+    enough that the full 4-tick-per-day layout would collide. The
+    shift-boundary vertical lines and night-band shading are unaffected.
     """
     ax.set_xlim(0, 168)
-    ax.set_xticks(_TIME_TICKS)
-    ax.set_xticklabels(_TIME_LABELS, fontsize=9)
+    if sparse_ticks:
+        ticks = sorted(_TIME_TICKS_7AM + _TIME_TICKS_7PM)
+    else:
+        ticks = _TIME_TICKS
+    labels = [_TIME_LABEL_BY_TICK[t] for t in ticks]
+    ax.set_xticks(ticks)
+    ax.set_xticklabels(labels, fontsize=xtick_fontsize)
 
     # Night-shift bands (7pm-7am): light-gray rectangles behind data.
     # zorder=-1 keeps them behind both grid lines and data lines.
@@ -366,6 +412,118 @@ def _figure_for_drug(
     return fig
 
 
+def _figure_avg_drugs(df: pd.DataFrame, sites: list[str], drug_keys: list[str]):
+    """Stacked-panel avg dose-rate figure for any subset of drugs.
+
+    `drug_keys` is a list of drug identifiers (subset of {'prop', 'fenteq',
+    'midazeq'}); panels render in that order. Passing all three reproduces
+    the 3-drug headline figure; passing a single key (e.g. ['fenteq'])
+    yields a one-panel slide-friendly variant.
+
+    Pulls just the top panel (Row 0) of the legacy drug-specific PNGs into
+    one figure. No %-on-drug, no n_imv attrition panel; designed for
+    slide/poster use where dose-rate is the headline.
+
+    Font sizes are controlled by the `FONT_AVG_*` constants near the top
+    of this file — edit those to tune axis labels, ticks, title, and
+    legend without diving into the plotting code.
+    """
+    # Shorter, two-line y-labels — drug name on top, units on second line
+    # — so big fonts don't run into adjacent panels' y-tick labels. Kept
+    # local to this function because the legacy 4-row figures already use
+    # the longer single-line variants and shouldn't be disturbed.
+    avg_ylabels = {
+        "prop":    "Propofol\n(mcg/kg/min)",
+        "fenteq":  "Fentanyl-eq\n(mcg/hr)",
+        "midazeq": "Midazolam-eq\n(mg/hr)",
+    }
+    # Look up each requested drug's plotting spec (mean_col, etc.) while
+    # preserving the panel order requested by the caller — DRUGS list is
+    # in canonical order, but drug_keys might pass a different one.
+    drug_specs_by_key = {d[0]: d for d in DRUGS}
+    drug_specs = [drug_specs_by_key[k] for k in drug_keys]
+
+    n_panels = len(drug_keys)
+    # Height scales with panel count — ~4in per panel + a bit of header
+    # room for legend/title. Single-panel figure becomes ~7in tall.
+    fig_height = 4 + 3 * n_panels
+
+    # Title customization: drug-specific phrasing when a single drug is
+    # in scope, generic "sedation dose" when multiple.
+    if n_panels == 1:
+        drug_name = avg_ylabels[drug_keys[0]].split("\n")[0]
+        title = f"Hourly {drug_name.lower()} dose across the first 7 ICU days"
+    else:
+        title = "Hourly sedation dose across the first 7 ICU days"
+
+    # `constrained_layout=True` is more robust than `tight_layout()` when
+    # large fonts + a fig-level legend + a manual fig.text title need to
+    # coexist; it inflates the figure margins to keep nothing clipped.
+    fig, axes = plt.subplots(
+        n_panels, 1, figsize=(18, fig_height), sharex=True,
+        constrained_layout=True, gridspec_kw={"hspace": 0.18},
+    )
+    # `plt.subplots` returns a single Axes (not a list) when n_panels=1;
+    # wrap so the downstream `for ax in axes` loop is unconditional.
+    if n_panels == 1:
+        axes = [axes]
+
+    last_idx = len(axes) - 1
+    for idx, (ax, (drug_key, mean_col, _n_col, _rate_label)) in enumerate(
+        zip(axes, drug_specs)
+    ):
+        for i, site in enumerate(sites):
+            sub = df[df["site"] == site].sort_values("hour_of_stay")
+            if sub.empty:
+                continue
+            color = SITE_PALETTE[i % len(SITE_PALETTE)]
+            label = site_label(site)
+            ax.plot(
+                sub["hour_of_stay"], sub[mean_col],
+                color=color, linewidth=LINE_AVG_WIDTH, label=label, zorder=2,
+            )
+
+        ax.set_ylabel(avg_ylabels[drug_key], fontsize=FONT_AVG_YLABEL)
+        ax.grid(axis="y", alpha=0.3)
+        ax.tick_params(axis="y", labelsize=FONT_AVG_YTICK)
+        ax.yaxis.set_major_locator(MultipleLocator(YTICK_INTERVAL[drug_key]))
+        _apply_x_axis(ax, xtick_fontsize=FONT_AVG_XTICK, sparse_ticks=True)
+        # X-tick labels only on the bottom panel — `sharex=True` hides
+        # them on non-bottom panels by default. The vertical reference
+        # lines (night-band shading + 7am/7pm shift-boundary marks)
+        # still appear on every panel via `_apply_x_axis`, so the
+        # day/night cycle stays visible without the tick text below
+        # each panel.
+        if idx < last_idx:
+            ax.tick_params(axis="x", labelbottom=False)
+
+    axes[-1].set_xlabel(
+        "Hour of stay (anchored at first full-ICU-day 7am)",
+        fontsize=FONT_AVG_XLABEL,
+    )
+
+    # Build legend from the FIRST axis only — otherwise `fig.legend()`
+    # collects handles from every panel and renders one row of swatches
+    # per drug (n_panels× duplicates).
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(
+        handles, labels,
+        loc="upper center", bbox_to_anchor=(0.5, 1.03),
+        ncol=len(sites), frameon=False, fontsize=FONT_AVG_LEGEND,
+    )
+    fig.suptitle(
+        title,
+        fontsize=FONT_AVG_TITLE, fontweight="bold", color="0.15", y=1.09,
+    )
+    fig.text(
+        0.5, 1.06,
+        "mean across all on-IMV patient-hours (zeros included), by site",
+        ha="center", va="bottom",
+        fontsize=FONT_AVG_SUBTITLE, color="0.30",
+    )
+    return fig
+
+
 def main() -> None:
     apply_style()
 
@@ -379,14 +537,29 @@ def main() -> None:
         logger.info("No per-site data computed; nothing to render.")
         return
 
-    # Persist the long-format CSV (federated-safe — group-level aggregates
-    # only, no IDs). 168 rows per site × n_sites total.
-    save_agg_csv(df, "sed_dose_by_hr_of_day_cross_site")
+    # PRESENTATION_ONLY=1 (set by `make agg-final`) suppresses the long-
+    # format CSV and the 3 legacy per-drug 4-row PNGs — the presentation
+    # set is just the two slide-scale combined figures below.
+    if not presentation_only_mode():
+        # Persist the long-format CSV (federated-safe — group-level
+        # aggregates only, no IDs). 168 rows per site × n_sites total.
+        save_agg_csv(df, "sed_dose_by_hr_of_day_cross_site", category="descriptive")
 
-    for drug_key, mean_col, n_col, rate_label in DRUGS:
-        fig = _figure_for_drug(df, sites, drug_key, mean_col, n_col, rate_label)
-        save_agg_fig(fig, f"sed_dose_by_hr_of_day_cross_site_{drug_key}")
-        plt.close(fig)
+        for drug_key, mean_col, n_col, rate_label in DRUGS:
+            fig = _figure_for_drug(df, sites, drug_key, mean_col, n_col, rate_label)
+            save_agg_fig(fig, f"sed_dose_by_hr_of_day_cross_site_{drug_key}", category="descriptive")
+            plt.close(fig)
+
+    # Slide-friendly combined view: avg-rate-only across all 3 drugs.
+    fig = _figure_avg_drugs(df, sites, ["prop", "fenteq", "midazeq"])
+    save_agg_fig(fig, "sed_dose_by_hr_of_day_avg_3drugs_cross_site", category="descriptive")
+    plt.close(fig)
+
+    # Single-drug variant: fentanyl-equivalent only — one-panel slide
+    # asset for the opioid-focused section of the talk.
+    fig = _figure_avg_drugs(df, sites, ["fenteq"])
+    save_agg_fig(fig, "sed_dose_by_hr_of_day_avg_fenteq_only_cross_site", category="descriptive")
+    plt.close(fig)
 
 
 if __name__ == "__main__":

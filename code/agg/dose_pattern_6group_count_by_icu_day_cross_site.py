@@ -57,6 +57,7 @@ from _shared import (  # noqa: E402
     apply_style,
     list_sites,
     load_site_descriptive_csv,
+    presentation_only_mode,
     save_agg_csv,
     save_agg_fig,
     site_label,
@@ -75,6 +76,33 @@ SEGMENT_LABEL_MIN_COUNT = 30  # absolute count floor for "X%" annotations
 # never confuses the two.
 POOLED_KEY = "ALL"
 POOLED_DISPLAY = "Master cohort\n(all sites)"
+
+# ── Pooled (1×3) slide/poster rendering — user-tunable ──────────────────
+# Only the pooled figure uses these. The per-site (N×3) figure keeps the
+# `_render()` defaults so its layout stays compact when many sites stack.
+# Edit FONTSIZE_POOLED to retune ppt text without touching the plotting
+# code; POOLED_FIGSIZE controls panel aspect ratio; POOLED_BOTTOM_RESERVE_IN
+# controls how much vertical whitespace the bottom legend gets.
+FONTSIZE_POOLED = dict(
+    fontsize_suptitle=22,   # figure-level title block
+    fontsize_coltitle=24,   # "Propofol  (T = ±10)" etc. above each column
+    fontsize_ylabel=22,     # "Master cohort\nPatient-days" on left
+    fontsize_xlabel=22,     # "ICU day (full-24h coverage only)" below
+    fontsize_xtick=20,      # the "1 2 3 4 5 6 7" day numbers
+    fontsize_ytick=18,      # patient-day count tick numbers
+    fontsize_legend=18,     # 6-category legend at the bottom
+    fontsize_segment=13,    # "X%" labels inside each colored bar segment
+)
+POOLED_FIGSIZE = (22, 10)
+POOLED_BOTTOM_RESERVE_IN = 1.9
+POOLED_LEGEND_NCOL = 6      # all 6 categories on one row under the panels
+
+# Fent-only single-column variant of the pooled figure. Same FONTSIZE_POOLED
+# block (line 86) controls all text sizes; only figsize/bottom-reserve get
+# tuned here because the legend has to fit under a narrower figure body.
+FENTONLY_FIGSIZE = (11, 10)
+FENTONLY_BOTTOM_RESERVE_IN = 2.1   # extra room — 6-category legend wraps
+FENTONLY_LEGEND_NCOL = 2           # 2-col legend for the narrower figure
 
 def _load_site_long(site: str) -> pd.DataFrame | None:
     """Read a site's pre-aggregated 6-group count CSV.
@@ -146,22 +174,50 @@ def _render(
     row_keys: list[str],
     *,
     suptitle: str,
+    drugs: list[str] | None = None,
+    figsize: tuple[float, float] | None = None,
+    bottom_reserve_in: float = 0.9,
+    legend_ncol: int = 3,
+    fontsize_suptitle: float = 11,
+    fontsize_coltitle: float = 11,
+    fontsize_ylabel: float = 10,
+    fontsize_xlabel: float | None = None,
+    fontsize_xtick: float | None = None,
+    fontsize_ytick: float | None = None,
+    fontsize_legend: float = 9,
+    fontsize_segment: float = 6.5,
 ) -> plt.Figure:
-    """Build an `len(row_keys) × 3` stacked-bar grid for a subset of rows.
+    """Build an `len(row_keys) × len(drugs)` stacked-bar grid.
 
     `row_keys` may contain the sentinel `POOLED_KEY` ("ALL") to render
     the pooled "Master cohort" row, and/or real site names for per-site
-    rows. Each row's 3 drug panels share y-axis (`sharey="row"`); rows
+    rows. Each row's drug panels share y-axis (`sharey="row"`); rows
     use independent y-scales because cohort sizes differ.
+
+    `drugs` selects which drug columns to render. None (default) renders
+    all three canonical drugs (propofol, fentanyl-eq, midazolam-eq);
+    pass e.g. `["fenteq"]` for a single-drug variant on a narrower
+    canvas.
+
+    Every text element is parameterized via `fontsize_*` kwargs so the
+    same renderer drives both the small per-site grid (using defaults)
+    and the slide-scale pooled figure (using `FONTSIZE_POOLED`). Pass
+    `figsize=POOLED_FIGSIZE` and `bottom_reserve_in=POOLED_BOTTOM_RESERVE_IN`
+    when rendering the pooled view so panels and legend don't crowd the
+    bigger text.
     """
+    if drugs is None:
+        drugs = list(DRUGS)
     n_rows = len(row_keys)
-    n_cols = len(DRUGS)
+    n_cols = len(drugs)
     # Per-row vertical real estate stays roughly constant as rows are added,
     # plus a fixed header/legend allowance.
-    fig_height = 3.0 + 3.0 * n_rows
+    if figsize is None:
+        figsize = (17, 3.0 + 3.0 * n_rows)
+    fig_height = figsize[1]
     fig, axes = plt.subplots(
         n_rows, n_cols,
-        figsize=(17, fig_height),
+        figsize=figsize,
         sharex=True, sharey="row",
     )
     axes = np.atleast_2d(axes)
@@ -174,7 +230,7 @@ def _render(
             POOLED_DISPLAY if is_pooled else site_label(row_key)
         )
 
-        for ci, drug in enumerate(DRUGS):
+        for ci, drug in enumerate(drugs):
             ax = axes[ri, ci]
 
             # Pivot (long → 7×6) for this (row, drug) panel.
@@ -208,7 +264,7 @@ def _render(
                     if frac >= SEGMENT_LABEL_THRESHOLD_FRAC and s >= SEGMENT_LABEL_MIN_COUNT:
                         ax.text(
                             x, c + s / 2, f"{frac * 100:.0f}%",
-                            ha="center", va="center", fontsize=6.5,
+                            ha="center", va="center", fontsize=fontsize_segment,
                             color="white" if color in ("#2166ac", "#b2182b") else "black",
                         )
                 cum += seg
@@ -223,24 +279,34 @@ def _render(
                 color="dimgray", linewidth=0.8, zorder=3,
             )
 
+            # Y-tick fontsize applies to every panel.
+            if fontsize_ytick is not None:
+                ax.tick_params(axis="y", labelsize=fontsize_ytick)
+
             # Column titles on top row only.
             if ri == 0:
                 ax.set_title(
                     f"{DRUG_LABELS[drug]}  (T = ±{THRESHOLDS[drug]})",
-                    fontsize=11,
+                    fontsize=fontsize_coltitle,
                 )
             # X labels on bottom row only.
             if ri == n_rows - 1:
                 ax.set_xticks(x_positions)
-                ax.set_xticklabels(DAY_BINS)
-                ax.set_xlabel("ICU day (full-24h coverage only)")
+                xtick_kwargs = (
+                    {"fontsize": fontsize_xtick} if fontsize_xtick is not None else {}
+                )
+                ax.set_xticklabels(DAY_BINS, **xtick_kwargs)
+                xlabel_kwargs = (
+                    {"fontsize": fontsize_xlabel} if fontsize_xlabel is not None else {}
+                )
+                ax.set_xlabel("ICU day (full-24h coverage only)", **xlabel_kwargs)
             # Row label + y-axis label on leftmost column. Pooled row gets
             # a bold label so it reads as the "headline" view.
             if ci == 0:
                 fontweight = "bold" if is_pooled else "normal"
                 ax.set_ylabel(
                     f"{row_label}\nPatient-days",
-                    fontsize=10, fontweight=fontweight,
+                    fontsize=fontsize_ylabel, fontweight=fontweight,
                 )
 
     # Single legend at the figure level — one entry per category.
@@ -250,19 +316,18 @@ def _render(
     ]
     # Suptitle BEFORE tight_layout so the layout reserves space for it
     # (otherwise it overlaps the panel column titles in short figures).
-    fig.suptitle(suptitle, fontsize=11)
+    fig.suptitle(suptitle, fontsize=fontsize_suptitle)
     fig.tight_layout()
-    # Legend placement: reserve a fixed ~0.9 inches of bottom whitespace
-    # regardless of n_rows so the legend has consistent room to clear the
-    # x-axis tick labels on the bottom panel row. Without this, the
-    # 1-row pooled figure (figsize=(17, 6)) has only ~0.18 inches below
-    # the bottom panel and the legend overlaps the x-tick labels.
-    bottom_reserve_in = 0.9
+    # Legend placement: reserve fixed bottom whitespace so the legend has
+    # consistent room to clear the x-axis tick labels on the bottom panel
+    # row. Caller passes a larger `bottom_reserve_in` for the slide-scale
+    # pooled figure where the legend text is much taller.
     bottom_frac = bottom_reserve_in / fig_height
     fig.subplots_adjust(bottom=bottom_frac)
     fig.legend(
         handles, list(DOSE_PATTERN_LABELS),
-        loc="lower center", ncol=3, frameon=False, fontsize=9,
+        loc="lower center", ncol=legend_ncol, frameon=False,
+        fontsize=fontsize_legend,
         bbox_to_anchor=(0.5, 0.01),
     )
     return fig
@@ -294,9 +359,15 @@ def main() -> None:
     per_site_long = pd.concat(per_site_frames, ignore_index=True)
     full = _add_pooled(per_site_long)
 
-    save_agg_csv(full, "dose_pattern_6group_count_by_icu_day_cross_site")
+    # PRESENTATION_ONLY=1 (set by `make agg-final`) suppresses both the
+    # long-format CSV and the N×3 per-site grid — the presentation set is
+    # only the pooled headline figure below.
+    if not presentation_only_mode():
+        save_agg_csv(full, "dose_pattern_6group_count_by_icu_day_cross_site", category="descriptive")
 
-    # Pooled view (1 × 3): the federated-summary headline.
+    # Pooled view (1 × 3): the federated-summary headline. Uses the
+    # slide-scale fontsizes + figsize from the POOLED_* constants so the
+    # figure is presentation-ready without per-call tuning.
     fig_pooled = _render(
         full, [POOLED_KEY],
         suptitle=(
@@ -305,26 +376,58 @@ def main() -> None:
             "Patient-days summed across all sites at each (drug, ICU-day, "
             "pattern) cell."
         ),
+        figsize=POOLED_FIGSIZE,
+        bottom_reserve_in=POOLED_BOTTOM_RESERVE_IN,
+        legend_ncol=POOLED_LEGEND_NCOL,
+        **FONTSIZE_POOLED,
     )
     save_agg_fig(
         fig_pooled,
         "dose_pattern_6group_count_by_icu_day_cross_site_pooled",
+        category="descriptive",
     )
     plt.close(fig_pooled)
 
-    # Per-site view (N_sites × 3): one row per discovered site.
-    fig_per_site = _render(
-        full, valid_sites,
+    # Fentanyl-only single-column variant of the pooled view — slide
+    # asset for the opioid-focused section of the talk. Same renderer,
+    # same FONTSIZE_POOLED, narrower figsize (one drug column instead
+    # of three) so the patient-day-count bars get more horizontal space
+    # per ICU day.
+    fig_fenteq = _render(
+        full, [POOLED_KEY],
+        drugs=["fenteq"],
         suptitle=(
-            "Per-site cohort attrition with 6-group dose-pattern composition\n"
-            "One row per site; sharey within each row, independent across rows."
+            "Master cohort (all sites): fentanyl-equivalent dose-pattern "
+            "composition by ICU day\n"
+            "Patient-days summed across all sites at each (ICU-day, pattern) cell."
         ),
+        figsize=FENTONLY_FIGSIZE,
+        bottom_reserve_in=FENTONLY_BOTTOM_RESERVE_IN,
+        legend_ncol=FENTONLY_LEGEND_NCOL,
+        **FONTSIZE_POOLED,
     )
     save_agg_fig(
-        fig_per_site,
-        "dose_pattern_6group_count_by_icu_day_cross_site_per_site",
+        fig_fenteq,
+        "dose_pattern_6group_count_by_icu_day_fenteq_only_cross_site_pooled",
+        category="descriptive",
     )
-    plt.close(fig_per_site)
+    plt.close(fig_fenteq)
+
+    if not presentation_only_mode():
+        # Per-site view (N_sites × 3): one row per discovered site.
+        fig_per_site = _render(
+            full, valid_sites,
+            suptitle=(
+                "Per-site cohort attrition with 6-group dose-pattern composition\n"
+                "One row per site; sharey within each row, independent across rows."
+            ),
+        )
+        save_agg_fig(
+            fig_per_site,
+            "dose_pattern_6group_count_by_icu_day_cross_site_per_site",
+            category="descriptive",
+        )
+        plt.close(fig_per_site)
 
 
 if __name__ == "__main__":

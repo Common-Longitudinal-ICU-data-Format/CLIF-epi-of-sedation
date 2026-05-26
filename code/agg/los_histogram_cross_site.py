@@ -272,18 +272,18 @@ def main() -> None:
     sites = sorted(df_all["site"].unique().tolist())
 
     df_pooled = _pool_bins(df_all)
-    save_agg_csv(df_pooled, "los_histogram_pooled_bins")
+    save_agg_csv(df_pooled, "los_histogram_pooled_bins", category="descriptive")
 
     fig1 = _figure_overall_per_site(df_all, sites)
-    save_agg_fig(fig1, "los_histogram_overall_cross_site")
+    save_agg_fig(fig1, "los_histogram_overall_cross_site", category="descriptive")
     plt.close(fig1)
 
     fig2 = _figure_pooled_by_exit(df_pooled)
-    save_agg_fig(fig2, "los_histogram_by_exit_cross_site")
+    save_agg_fig(fig2, "los_histogram_by_exit_cross_site", category="descriptive")
     plt.close(fig2)
 
     fig3 = _figure_compare(df_all, df_pooled, sites)
-    save_agg_fig(fig3, "los_histogram_compare_cross_site")
+    save_agg_fig(fig3, "los_histogram_compare_cross_site", category="descriptive")
     plt.close(fig3)
 
 
