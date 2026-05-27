@@ -482,6 +482,42 @@ def _(SITE_NAME, pd):
     return (subcohort_df,)
 
 
+@app.cell
+def _(SITE_NAME, pd):
+    # Patient-level night-heavy subtyping (from
+    # code/descriptive/night_heavy_subtype_table1.py). The report shows the
+    # headline combo (any sedative, threshold definition, all full-24h days)
+    # as a stratified Table 1, plus a compact overview of how subgroup
+    # membership shifts across all 16 definition × scope × denominator combos.
+    _desc = f"output_to_share/{SITE_NAME}/descriptive"
+    try:
+        nh_table1_df = pd.read_csv(
+            f"{_desc}/night_heavy_subtype_table1_anysed_thr_all.csv"
+        ).fillna('')
+    except FileNotFoundError:
+        nh_table1_df = None
+
+    try:
+        _nh_counts = pd.read_csv(f"{_desc}/night_heavy_subtype_counts.csv")
+        _order = ["Never", "Occasional", "Frequent", "Every night",
+                  "Excluded (no eligible days)"]
+        nh_counts_overview = _nh_counts.pivot_table(
+            index="key", columns="subtype", values="n_patients", aggfunc="sum"
+        ).reindex(columns=_order)
+        nh_counts_overview = nh_counts_overview.rename(
+            columns={"Excluded (no eligible days)": "Excl."}
+        )
+        nh_counts_overview.insert(
+            0, "cut", _nh_counts.groupby("key")["interior_cut"].first().round(3)
+        )
+        nh_counts_overview = nh_counts_overview.reset_index()
+    except FileNotFoundError:
+        nh_counts_overview = None
+    if nh_table1_df is not None:
+        logger.info(f"Night-heavy headline Table 1: {nh_table1_df.shape}")
+    return nh_counts_overview, nh_table1_df
+
+
 @app.cell(hide_code=True)
 def _():
     mo.md(r"""
@@ -497,6 +533,7 @@ def _(
     add_heatmap_page,
     add_image_page,
     add_stargazer_table,
+    add_table_page,
     add_text_page,
     cohort_stats,
     corr_df,
@@ -504,6 +541,8 @@ def _(
     day0_compare_df,
     extub_gee_df,
     extub_logit_df,
+    nh_counts_overview,
+    nh_table1_df,
     plt,
     sbt_gee_df,
     sbt_variant_dfs,
@@ -538,6 +577,11 @@ def _(
         "  8. Overall % of patient-days up-titrated",
         "  9. % of patient-days up-titrated by ICU day",
         " 10. Up-titrated subcohort characteristics",
+        "     Night-heavy fraction per patient (all-days + on-drug denom)",
+        "     Higher sedation at night, per full-24h patient-day (pooled)",
+        "     Daytime covariates by 6-group dose pattern (violin, per drug)",
+        "     Night-heavy subtypes — Table 1 (any sedative, threshold)",
+        "     Night-heavy subgroup membership across 16 combos",
         " 11. Model comparison — SBT Done Next Day (GEE)",
         " 12. Multicollinearity diagnostic (VIF) — primary SBT GEE rate spec",
         " 13. Day-0 SA: dose-term ORs (production vs day-0)",
@@ -616,6 +660,18 @@ def _(
              "Tail Contribution to Gross Night-minus-day Diff"),
             (f"output_to_share/{SITE_NAME}/descriptive/dose_pattern_6group_persistence.png",
              "Dose-Pattern Persistence and Day-to-Day Transitions (6-group)"),
+            (f"output_to_share/{SITE_NAME}/descriptive/night_heavy_fraction_hist_all.png",
+             "Night-heavy Fraction per Patient (denominator: all full-24h days)"),
+            (f"output_to_share/{SITE_NAME}/descriptive/night_heavy_fraction_hist_ondrug.png",
+             "Night-heavy Fraction per Patient (denominator: on-drug days)"),
+            (f"output_to_share/{SITE_NAME}/descriptive/night_higher_day_proportion.png",
+             "Higher Sedation at Night, per Full-24h Patient-Day (pooled)"),
+            (f"output_to_share/{SITE_NAME}/descriptive/daytime_covariates_by_6group_violin_prop.png",
+             "Daytime Covariates by 6-group Dose Pattern — Propofol (violin)"),
+            (f"output_to_share/{SITE_NAME}/descriptive/daytime_covariates_by_6group_violin_fenteq.png",
+             "Daytime Covariates by 6-group Dose Pattern — Fentanyl eq. (violin)"),
+            (f"output_to_share/{SITE_NAME}/descriptive/daytime_covariates_by_6group_violin_midazeq.png",
+             "Daytime Covariates by 6-group Dose Pattern — Midazolam eq. (violin)"),
             (f"output_to_share/{SITE_NAME}/descriptive/single_shift_diagnostics.png",
              "Single-shift Diagnostics"),
         ]
@@ -652,6 +708,53 @@ def _(
                 "Dose-Pattern Subgroups (propofol): Characteristics",
                 [f"[CSV not found: output_to_share/{SITE_NAME}/descriptive/dose_pattern_6group_table1_prop.csv]",
                  "Run code/descriptive/dose_pattern_6group_table1.py to generate."],
+            )
+
+        # Night-heavy patient subtyping (from
+        # code/descriptive/night_heavy_subtype_table1.py). Headline combo =
+        # any sedative, threshold definition, all full-24h days. Subgroups:
+        # Never (0% of eligible days night-heavy) / Occasional / Frequent /
+        # Every night (100%), split at the population-median interior cut.
+        if nh_table1_df is not None:
+            add_stargazer_table(
+                _pdf,
+                nh_table1_df.set_index(nh_table1_df.columns[0]),
+                "Night-heavy Subtypes (any sedative, threshold): Characteristics",
+                notes=(
+                    "Hospitalizations grouped by the fraction of eligible "
+                    "full-24h days with higher sedation at night (night−day diff "
+                    "above the clinical threshold on ANY sedative). Never=0%, "
+                    "Every night=100%; the 0–100% interior splits at the "
+                    "population median. NOTE the LOS confound: 'Every night' is "
+                    "enriched for short stays (often a single eligible day). "
+                    "Continuous vars: median [Q1,Q3] unless noted; p: "
+                    "chi-sq / Kruskal–Wallis / ANOVA."
+                ),
+                fontsize=8,
+            )
+        else:
+            add_text_page(
+                _pdf,
+                "Night-heavy Subtypes (any sedative, threshold): Characteristics",
+                [f"[CSV not found: output_to_share/{SITE_NAME}/descriptive/night_heavy_subtype_table1_anysed_thr_all.csv]",
+                 "Run code/descriptive/night_heavy_subtype_table1.py to generate."],
+            )
+
+        # Subgroup-membership overview across all 16 combos (definition × scope
+        # × denominator). Shows how many patients land in each subgroup under
+        # every definitional choice — a stability check on the phenotype.
+        if nh_counts_overview is not None:
+            add_table_page(
+                _pdf, nh_counts_overview.set_index(nh_counts_overview.columns[0]),
+                "Night-heavy Subgroup Membership Across 16 Definitional Combos",
+                fontsize=7,
+            )
+        else:
+            add_text_page(
+                _pdf,
+                "Night-heavy Subgroup Membership Across 16 Definitional Combos",
+                [f"[CSV not found: output_to_share/{SITE_NAME}/descriptive/night_heavy_subtype_counts.csv]",
+                 "Run code/descriptive/night_heavy_subtype_table1.py to generate."],
             )
 
         # Page 13: Primary SBT GEE comparison
