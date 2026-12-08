@@ -22,6 +22,70 @@ Multi-site analysis of diurnal variation in sedation practices in mechanically v
 
 
 
+## New-site eligibility QA (run this first)
+
+A site that wants to join the study can check first whether its CLIF data can support it, without running the full pipeline. One script checks the core tables, builds a light cohort funnel (adults with an ICU stay and invasive ventilation), and examines the five study sedatives (propofol, midazolam, fentanyl, hydromorphone, lorazepam):
+
+- whether `med_name` strings are mapped to the right `med_category`;
+
+- whether continuous infusions sit in `medication_admin_continuous` with rate units, and boluses in `medication_admin_intermittent` with amount units;
+
+- whether doses convert with clifpy 3.0's medication unit converter (its `_convert_status` and `_convert_status_details` columns);
+
+- whether the converted doses fall in a plausible clinical range.
+
+**Prerequisites:** [uv](https://docs.astral.sh/uv/) and git, and `config/config.json` filled in from `config/config_template.json` (step 3 of the Quickstart). `filetype` must be `parquet` or `csv`. The QA also finds tables named `<table>.parquet` (without the `clif_` prefix) or stored as CSV, but the full pipeline reads only `clif_<table>.parquet`, so the QA marks either layout as WARN.
+
+**Run:**
+
+```bash
+make site-qa
+```
+
+On Windows, or without `make`, run the same command directly:
+
+```bash
+uv run --script code/qc/site_qa.py
+```
+
+The script declares its own dependencies (a PEP 723 header that pins clifpy to one commit, with the lockfile `code/qc/site_qa.py.lock` beside it), so uv runs it in an isolated environment and never touches the project's `.venv`. The first run downloads clifpy from GitHub; later runs reuse uv's cache.
+
+**Outputs** go to `output_to_share/<site_name>/site_qa/`:
+
+- `site_qa_report.md`: the verdict, one line per check, the cohort funnel, and the items to fix or review;
+
+- `site_qa_summary.csv`: every graded and information-only item, with its status, value and threshold;
+
+- one CSV per check: `a_*` tables and columns, `b_*` cohort funnel and coverage, `c1_presence` and `c2_mapping` sedative presence and mapping, `d_*` continuous vs intermittent routing, `e_*` unit conversion, `f_doses` dose plausibility, `g_years` coverage over time, `h_*` name crosswalks;
+
+- `site_qa_funnel.png` and `site_qa.log`.
+
+**Reading the verdict** (top of `site_qa_report.md`):
+
+- **ELIGIBLE**: every graded check passed.
+
+- **ELIGIBLE PENDING REVIEW**: nothing failed, but some items are WARN; the coordinating team reviews them with you.
+
+- **NOT YET ELIGIBLE**: at least one item is FAIL. The report lists what to fix; fix it and rerun.
+
+The script exits 0 whenever it writes the report, whatever the verdict. It exits 2 for a config or data-folder problem, and 3 when it finds the wrong clifpy (run it with `uv run --script`, not `uv run python`).
+
+**Upload** the whole `output_to_share/<site_name>/site_qa/` folder to the project's Box folder.
+
+**Privacy:** every file holds aggregates only.
+
+- Counts of 1 to 9 hospitalizations are shown as `<10`.
+
+- A count within 1 to 9 of the published count it belongs to is shown as `<that count> minus <10`, so the small difference can't be read off. For example, 57 of a 59-stay cohort is shown as `59 minus <10`.
+
+- Where a small cell could still be recovered by subtracting the other cells from a published total, a second cell is hidden and shown as `masked`. A row count beside a hidden hospitalization count is also shown as `masked`.
+
+- A percentage is shown only when both the hospitalizations it counts and the rest number 0 or at least 10.
+
+- Percentiles appear only for groups of at least 10 hospitalizations. `med_name` and `mar_action_name` strings appear only when used by at least 10 hospitalizations, and a category value outside the mCIDE that fewer than 10 hospitalizations use is shown as `(other value)`.
+
+- No ID or timestamp column is ever written, and the log holds no hospitalization counts.
+
 ## Required CLIF tables and fields
 
 Site CLIF parquets must comply with the [CLIF data dictionary](https://clif-consortium.github.io/website/data-dictionary.html) (all `_category` columns lowercase per spec). For sites whose loader leaves mixed case, the pipeline now normalizes at load (B4 audit fix), but the underlying parquets should still follow the spec.
