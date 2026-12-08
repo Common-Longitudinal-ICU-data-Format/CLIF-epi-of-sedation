@@ -1,4 +1,4 @@
-.PHONY: mo run table1 mortality pickup-from-outcomes tables report descriptive cascade qc weight-audit weight-diagnostic trach-funnel agg agg-local clean-legacy _switch _descriptive_scripts _agg_run
+.PHONY: mo run table1 mortality pickup-from-outcomes tables report descriptive cascade qc weight-audit weight-diagnostic trach-funnel site-qa agg agg-local clean-legacy _switch _descriptive_scripts _agg_run
 
 # ── Site selection ───────────────────────────────────────────────────
 # Usage:
@@ -304,6 +304,15 @@ weight-diagnostic weight-audit: _switch
 #                                                        exit_mechanism preview)
 trach-funnel: _switch
 	uv run python code/qc/trach_funnel_audit.py
+
+# ── New-site eligibility QA (aggregate only; isolated env via PEP 723) ──
+# Checks that a prospective site's CLIF data can support the study: core
+# tables, a light cohort funnel, and the five study sedatives (mapping,
+# continuous vs intermittent routing, unit conversion with clifpy 3.0's
+# converter, dose plausibility). Writes masked aggregates to
+# output_to_share/<site>/site_qa/. Upload that folder.
+site-qa: _switch
+	uv run --script code/qc/site_qa.py
 
 # ── One-time cleanup of legacy flat outputs (pre-site-subdir) ────────
 # Lists (and optionally deletes) artifacts left at the top level of

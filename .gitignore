@@ -299,6 +299,7 @@ data/
 
 # Output directories
 output/
+output_to_share/
 results/
 figures/
 plots/
